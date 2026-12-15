@@ -8,3 +8,7 @@
 #define BOLD "\033[1m"
 
 char *my_strdup(const char *str);
+
+ssize_t my_getline(char **lineptr, size_t *n, FILE *stream);
+
+int file_exists(const char *filename);

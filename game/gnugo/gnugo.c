@@ -31,6 +31,7 @@ Please report any bug/fix, modification, suggestion to
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "gnugo.h"
 

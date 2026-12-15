@@ -34,11 +34,21 @@ public:
 	void setRaw(){
 		//mConsole and mScreen is a nonstatic protected member in class CStdlibAppStdio,so I can't set this method static.I have to set a static member s_pThis to use these method as lupos does
 		mConsole.SetOptions(0);
+
+		const char *s = "\x1b[44m\x1b[37m\x1b[H\x1b[J";
+		mConsole.Write (s, strlen (s));
+		
 	}
 
 	void restoreMode()
 	{
 		mConsole.SetOptions(CONSOLE_OPTION_ICANON|CONSOLE_OPTION_ECHO);
+	}
+
+	void setNormal(){
+    // by deepseek
+    	const char *s = "\x1b[40m\x1b[37m\x1b[H\x1b[J";
+    	mConsole.Write(s, strlen(s));
 	}
 
 	void clear(){

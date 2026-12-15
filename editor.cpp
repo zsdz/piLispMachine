@@ -1,23 +1,27 @@
 #include "kernel.h"
-#include "util.h"
+#include "util.h"//my_strdup function,color macro
 #include <unistd.h>
 #include <fcntl.h>
+#include <string>
 
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define KILO_TAB_STOP 8
+
+/* ---------------- 高亮类型 ---------------- */
+#define HL_NORMAL     0
+#define HL_COMMENT    1
+#define HL_KEYWORD1   2   // 特殊形式/关键字（黄）
+#define HL_KEYWORD2   3   // 内置函数（绿）
+#define HL_STRING     4   // 字符串（品红）
+#define HL_NUMBER     5   // 数字（红）
 
 typedef struct erow
 {
     int size;
     char *chars;
-
-    /*
-    Rendering tabs
-
-    If you try opening the Makefile using ./kilo Makefile, you’ll notice that the tab character on the second line of the Makefile takes up a width of 8 columns or so. The length of a tab is up to the terminal being used and its settings. We want to know the length of each tab, and we also want control over how to render tabs, so we’re going to add a second string to the erow struct called render, which will contain the actual characters to draw on the screen for that row of text. We’ll only use render for tabs for now, but in the future it could be used to render nonprintable control characters as a ^ character followed by another character, such as ^A for the Ctrl-A character (this is a common way to display control characters in the terminal).
-    */
     char *render;
     int rsize;
+    unsigned char *hl;   // 每个字符的高亮类型
 } erow;
 
 struct abuf
@@ -28,6 +32,40 @@ struct abuf
 
 #define ABUF_INIT {NULL, 0}
 
+/* ---------------- Lisp 关键字表 ---------------- */
+/* 末尾带 '|' 的归入 HL_KEYWORD2（绿色），否则 HL_KEYWORD1（黄色） */
+char *LISP_HL_keywords[] = {
+    // 特殊形式 / 宏（黄色）
+    "defun", "defvar", "defparameter", "defconstant", "defmacro",
+    "lambda", "let", "let*", "letrec", "flet", "labels",
+    "if", "when", "unless", "cond", "case", "begin", "progn",
+    "do", "loop", "set!", "setq", "setf", "quote", "quasiquote",
+    "unquote", "unquote-splicing", "define", "define-syntax",
+    "syntax-rules", "and", "or", "not", "delay", "cons-stream",
+    // 内置函数（绿色）
+    "car|", "cdr|", "cons|", "list|", "append|", "reverse|",
+    "nth|", "length|", "map|", "for-each|", "filter|",
+    "assoc|", "member|", "memq|", "find|", "position|",
+    "display|", "newline|", "write|", "read|",
+    "+|", "-|", "*|", "/|", "=|", ">|", "<|", ">=|", "<=|",
+    "eq?|", "eqv?|", "equal?|", "null?|", "pair?|", "list?|",
+    "number?|", "string?|", "symbol?|", "procedure?|",
+    "apply|", "vector|", "vector-ref|", "vector-set!|",
+    "string-append|", "string-length|", "substring|",
+    NULL
+};
+
+struct editorSyntax {
+    char **keywords;
+    char *singleline_comment_start;
+};
+
+struct editorSyntax HLDB[] = {
+    { LISP_HL_keywords, ";" }
+};
+#define HLDB_ENTRIES (sizeof(HLDB) / sizeof(HLDB[0]))
+
+/* ---------------- 编辑器配置 ---------------- */
 struct editorConfig
 {
     int cx, cy;
@@ -40,91 +78,41 @@ struct editorConfig
     erow *row;
     char *filename;
     int dirty;
+    int linenum_width;          // 行号列总宽度（含分隔空格）
+    struct editorSyntax *syntax;
 };
 
 struct editorConfig E;
 
 enum editorKey
 {
-    /*
-    If you look at the ASCII table, you’ll see that ASCII code 8 is named BS for “backspace”, and ASCII code 127 is named DEL for “delete”. But for whatever reason, in modern computers the Backspace key is mapped to 127 and the Delete key is mapped to the escape sequence <esc>[3~
-    */
     BACKSPACE = 127,
     ARROW_LEFT = 1,
     ARROW_RIGHT,
     ARROW_UP,
-    ARROW_DOWN
+    ARROW_DOWN,
+    PAGE_UP,
+    PAGE_DOWN
 };
 
 void initEditor()
 {
-    CKernel::Get()->setRaw(); // if enable,can't display right
+    CKernel::Get()->setRaw();
 
     CKernel::Get()->clear();
 
     E.cx = 0;
     E.cy = 0;
-    E.rx = 0; // let’s introduce a new horizontal coordinate variable, E.rx
+    E.rx = 0;
     E.rowoff = 0;
     E.coloff = 0;
     E.numrows = 0;
     E.row = NULL;
     E.filename = NULL;
     E.dirty = 0;
+    E.linenum_width = 0;
+    E.syntax = NULL;
     E.screenrows -= 2;
-}
-
-ssize_t my_getline(char **lineptr, size_t *n, FILE *stream)
-{
-    if (lineptr == NULL || n == NULL || stream == NULL)
-    {
-        return -1; 
-    }
-
-    size_t capacity = *n; 
-    size_t length = 0;   
-    int c;
-
-    if (capacity == 0)
-    {
-        capacity = 128; 
-        *lineptr = (char *)malloc(capacity);
-        if (*lineptr == NULL)
-        {
-            return -1; 
-        }
-    }
-
-    while ((c = fgetc(stream)) != EOF)
-    {
-        if (c == '\n')
-        {
-            break;
-        }
-
-        if (length + 1 >= capacity)
-        {
-            capacity *= 2; 
-            *lineptr = (char *)realloc(*lineptr, capacity);
-            if (*lineptr == NULL)
-            {
-                return -1; 
-            }
-        }
-
-        
-        (*lineptr)[length++] = (char)c;
-    }
-
-    if (length == 0 && c == EOF)
-    {
-        return -1;
-    }
-
-    (*lineptr)[length] = '\0';
-
-    *n = capacity;
-    return length;
 }
 
 void abAppend(struct abuf *ab, const char *s, int len)
@@ -143,107 +131,123 @@ void abFree(struct abuf *ab)
     free(ab->b);
 }
 
-void editorDrawRows(struct abuf *ab)
+/* ---------------- 行号宽度 ---------------- */
+void editorUpdateLinenumWidth()
 {
-    int y;
-    for (y = 0; y < E.screenrows; y++)
+    int digits = 1;
+    int n = E.numrows > 0 ? E.numrows : 1;
+    while (n >= 10)
     {
-        int filerow = y + E.rowoff;
-        if (filerow >= E.numrows)
-        {
-            abAppend(ab, "~", 1);
+        n /= 10;
+        digits++;
+    }
+    E.linenum_width = digits + 1;
+}
+
+/* ---------------- 语法高亮 ---------------- */
+int is_lisp_separator(int c)
+{
+    return c == '\0' || isspace(c) || strchr("()[]{}'`;,", c) != NULL;
+}
+
+void editorUpdateSyntax(erow *row)
+{
+    row->hl = (unsigned char *)realloc(row->hl, row->rsize);
+    if (row->rsize > 0)
+        memset(row->hl, HL_NORMAL, row->rsize);
+
+    if (E.syntax == NULL) return;
+
+    char **keywords = E.syntax->keywords;
+    char *scs = E.syntax->singleline_comment_start;
+    int scs_len = scs ? strlen(scs) : 0;
+
+    int i = 0;
+    while (i < row->rsize) {
+        char c = row->render[i];
+
+        // 单行注释
+        if (scs_len && !strncmp(&row->render[i], scs, scs_len)) {
+            memset(&row->hl[i], HL_COMMENT, row->rsize - i);
+            break;
         }
-        else
-        {
-            int len = E.row[filerow].rsize - E.coloff;
-            if (len < 0)
-                len = 0;
-            if (len > E.screencols)
-                len = E.screencols;
-            abAppend(ab, &E.row[filerow].render[E.coloff], len);
+
+        // 字符串
+        if (c == '"') {
+            row->hl[i++] = HL_STRING;
+            while (i < row->rsize) {
+                row->hl[i] = HL_STRING;
+                if (row->render[i] == '\\' && i + 1 < row->rsize) {
+                    row->hl[i + 1] = HL_STRING;
+                    i += 2;
+                    continue;
+                }
+                if (row->render[i] == '"') { i++; break; }
+                i++;
+            }
+            continue;
         }
 
-        /*
-        Clear lines one at a time
+        // 数字
+        if (isdigit(c)) {
+            row->hl[i++] = HL_NUMBER;
+            while (i < row->rsize && (isdigit(row->render[i]) || row->render[i] == '.'))
+                row->hl[i++] = HL_NUMBER;
+            continue;
+        }
 
-        Instead of clearing the entire screen before each refresh, it seems more optimal to clear each line as we redraw them. Let’s remove the <esc>[2J (clear entire screen) escape sequence, and instead put a <esc>[K sequence at the end of each line we draw.
+        // 分隔符跳过
+        if (is_lisp_separator(c)) {
+            i++;
+            continue;
+        }
 
-        The K command (Erase In Line) erases part of the current line. Its argument is analogous to the J command’s argument: 2 erases the whole line, 1 erases the part of the line to the left of the cursor, and 0 erases the part of the line to the right of the cursor. 0 is the default argument, and that’s what we want, so we leave out the argument and just use <esc>[K.
-        */
-        abAppend(ab, "\x1b[K", 3); // Clear to end of line
-        abAppend(ab, "\r\n", 2);
+        // 关键字匹配
+        int matched = 0;
+        for (int j = 0; keywords[j]; j++) {
+            int klen = strlen(keywords[j]);
+            int kw2 = (keywords[j][klen - 1] == '|');
+            if (kw2) klen--;
+
+            if (!strncmp(&row->render[i], keywords[j], klen) &&
+                is_lisp_separator(row->render[i + klen])) {
+                memset(&row->hl[i], kw2 ? HL_KEYWORD2 : HL_KEYWORD1, klen);
+                i += klen;
+                matched = 1;
+                break;
+            }
+        }
+        if (matched) continue;
+
+        i++;
     }
 }
 
-int editorRowCxToRx(erow *row, int cx) {
-  int rx = 0;
-  int j;
-  for (j = 0; j < cx; j++) {
-    if (row->chars[j] == '\t')
-      rx += (KILO_TAB_STOP - 1) - (rx % KILO_TAB_STOP);
-    rx++;
-  }
-  return rx;
-}
-
-void editorScroll() {
-  E.rx = 0;
-  if (E.cy < E.numrows) {
-    E.rx = editorRowCxToRx(&E.row[E.cy], E.cx);
-  }
-
-  if (E.cy < E.rowoff) {
-    E.rowoff = E.cy;
-  }
-  if (E.cy >= E.rowoff + E.screenrows) {
-    E.rowoff = E.cy - E.screenrows + 1;
-  }
-  if (E.rx < E.coloff) {
-    E.coloff = E.rx;
-  }
-  if (E.rx >= E.coloff + E.screencols) {
-    E.coloff = E.rx - E.screencols + 1;
-  }
-}
-
-void editorRefreshScreen()
+int editorSyntaxToColor(int hl)
 {
-    editorScroll();
-
-    struct abuf ab = ABUF_INIT;
-
-    /*
-    Hide the cursor when repainting
-
-    There is another possible source of the annoying flicker effect we will take care of now. It’s possible that the cursor might be displayed in the middle of the screen somewhere for a split second while the terminal is drawing to the screen. To make sure that doesn’t happen, let’s hide the cursor before refreshing the screen, and show it again immediately after the refresh finishes.
-
-    We use escape sequences to tell the terminal to hide and show the cursor. The h and l commands (Set Mode, Reset Mode) are used to turn on and turn off various terminal features or “modes”. The VT100 User Guide just linked to doesn’t document argument ?25 which we use above. It appears the cursor hiding/showing feature appeared in later VT models. So some terminals might not support hiding/showing the cursor, but if they don’t, then they will just ignore those escape sequences, which isn’t a big deal in this case.
-    */
-    abAppend(&ab, "\x1b[?25l", 6); // Cursor invisible
-
-    /*
-    Reposition the cursor
-
-    You may notice that the <esc>[2J command left the cursor at the bottom of the screen. Let’s reposition it at the top-left corner so that we’re ready to draw the editor interface from top to bottom.
-
-    This escape sequence is only 3 bytes long, and uses the H command (Cursor Position) to position the cursor. The H command actually takes two arguments: the row number and the column number at which to position the cursor. So if you have an 80×24 size terminal and you want the cursor in the center of the screen, you could use the command <esc>[12;40H. (Multiple arguments are separated by a ; character.) The default arguments for H both happen to be 1, so we can leave both arguments out and it will position the cursor at the first row and first column, as if we had sent the <esc>[1;1H command. (Rows and columns are numbered starting at 1, not 0.)
-    */
-    abAppend(&ab, "\x1b[H", 3); // Cursor home
-
-    editorDrawRows(&ab);
-
-    char buf[32];
-    snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1,
-             (E.rx - E.coloff) + 1);
-
-    abAppend(&ab, buf, strlen(buf));
-
-    abAppend(&ab, "\x1b[?25h", 6); // Normal cursor visible
-
-    write(STDOUT_FILENO, ab.b, ab.len);
-    abFree(&ab);
+    switch (hl) {
+    case HL_COMMENT:  return 36;  // 青色
+    case HL_KEYWORD1: return 33;  // 黄色（特殊形式）
+    case HL_KEYWORD2: return 32;  // 绿色（内置函数）
+    case HL_STRING:   return 35;  // 品红
+    case HL_NUMBER:   return 31;  // 红色
+    default:          return 37;  // 白色
+    }
 }
 
+void editorSelectSyntaxHighlight(char *filename)
+{
+    E.syntax = NULL;
+    if (filename == NULL) return;
+
+    char *ext = strrchr(filename, '.');
+    if (ext && (!strcmp(ext, ".scm") || !strcmp(ext, ".lisp") ||
+                !strcmp(ext, ".lsp") || !strcmp(ext, ".el"))) {
+        E.syntax = &HLDB[0];
+    }
+}
+
+/* ---------------- 行更新 ---------------- */
 void editorUpdateRow(erow *row)
 {
     int tabs = 0;
@@ -271,9 +275,138 @@ void editorUpdateRow(erow *row)
     }
     row->render[idx] = '\0';
     row->rsize = idx;
-    // editorRefreshScreen();
+
+    editorUpdateSyntax(row);
 }
 
+/* ---------------- 绘制 ---------------- */
+void editorDrawRows(struct abuf *ab)
+{
+    int y;
+    for (y = 0; y < E.screenrows; y++)
+    {
+        int filerow = y + E.rowoff;
+
+        if (filerow < E.numrows)
+        {
+            // 行号（右对齐 + 空格）
+            char numbuf[32];
+            int n = snprintf(numbuf, sizeof(numbuf), "%d", filerow + 1);
+            int pad = E.linenum_width - 1 - n;
+            if (pad < 0) pad = 0;
+            for (int i = 0; i < pad; i++)
+                abAppend(ab, " ", 1);
+            abAppend(ab, numbuf, n);
+            abAppend(ab, " ", 1);
+
+            // 文本（按高亮分段着色）
+            int len = E.row[filerow].rsize - E.coloff;
+            if (len < 0)
+                len = 0;
+            int avail = E.screencols - E.linenum_width;
+            if (avail < 0) avail = 0;
+            if (len > avail)
+                len = avail;
+
+            erow *row = &E.row[filerow];
+            int current_color = -1;
+            for (int i = 0; i < len; i++) {
+                int idx = E.coloff + i;
+                int color = editorSyntaxToColor(row->hl[idx]);
+                if (color != current_color) {
+                    char cbuf[16];
+                    int clen = snprintf(cbuf, sizeof(cbuf), "\x1b[%dm", color);
+                    abAppend(ab, cbuf, clen);
+                    current_color = color;
+                }
+                abAppend(ab, &row->render[idx], 1);
+            }
+            abAppend(ab, "\x1b[39m", 5);  // 恢复默认前景色
+
+            abAppend(ab, "\x1b[K", 3);
+            abAppend(ab, "\r\n", 2);
+        }
+        else
+        {
+            // 空行：行号列占位 + ~
+            for (int i = 0; i < E.linenum_width; i++)
+                abAppend(ab, " ", 1);
+            abAppend(ab, "~", 1);
+            abAppend(ab, "\x1b[K", 3);
+            abAppend(ab, "\r\n", 2);
+        }
+    }
+}
+
+int editorRowCxToRx(erow *row, int cx)
+{
+    int rx = 0;
+    int j;
+    for (j = 0; j < cx; j++)
+    {
+        if (row->chars[j] == '\t')
+            rx += (KILO_TAB_STOP - 1) - (rx % KILO_TAB_STOP);
+        rx++;
+    }
+    return rx;
+}
+
+void editorScroll()
+{
+    E.rx = 0;
+    if (E.cy < E.numrows)
+    {
+        E.rx = editorRowCxToRx(&E.row[E.cy], E.cx);
+    }
+
+    if (E.cy < E.rowoff)
+    {
+        E.rowoff = E.cy;
+    }
+    if (E.cy >= E.rowoff + E.screenrows)
+    {
+        E.rowoff = E.cy - E.screenrows + 1;
+    }
+
+    int textcols = E.screencols - E.linenum_width;
+    if (textcols < 1) textcols = 1;
+
+    if (E.rx < E.coloff)
+    {
+        E.coloff = E.rx;
+    }
+    if (E.rx >= E.coloff + textcols)
+    {
+        E.coloff = E.rx - textcols + 1;
+    }
+}
+
+void editorRefreshScreen()
+{
+    editorUpdateLinenumWidth();
+    editorScroll();
+
+    struct abuf ab = ABUF_INIT;
+
+    abAppend(&ab, "\x1b[?25l", 6); // Cursor invisible
+    abAppend(&ab, "\x1b[H", 3);    // Cursor home
+
+    editorDrawRows(&ab);
+
+    char buf[32];
+    snprintf(buf, sizeof(buf), "\x1b[%d;%dH",
+             (E.cy - E.rowoff) + 1,
+             (E.rx - E.coloff) + 1 + E.linenum_width);
+
+    abAppend(&ab, buf, strlen(buf));
+
+    abAppend(&ab, "\x1b[?25h", 6); // Normal cursor visible
+
+    write(STDOUT_FILENO, ab.b, ab.len);
+    abFree(&ab);
+}
+
+/* ---------------- 光标移动 ---------------- */
 void editorMoveCursor(int key)
 {
     erow *row = (E.cy >= E.numrows) ? NULL : &E.row[E.cy];
@@ -324,14 +457,27 @@ void editorMoveCursor(int key)
     }
 }
 
+/* ---------------- 翻页 ---------------- */
+void editorPageUp()
+{
+    E.cy -= E.screenrows;
+    if (E.cy < 0)
+        E.cy = 0;
+}
+
+void editorPageDown()
+{
+    E.cy += E.screenrows;
+    if (E.cy >= E.numrows)
+        E.cy = E.numrows > 0 ? E.numrows - 1 : 0;
+}
+
+/* ---------------- 编辑操作 ---------------- */
 void editorRowInsertChar(erow *row, int at, int c)
 {
-    // printf("row->size when enter editorRowInsertChar: %d\n",row->size);
-
     if (at < 0 || at > row->size)
         at = row->size;
 
-    // Then we allocate one more byte for the chars of the erow (we add 2 because we also have to make room for the null byte)
     row->chars = (char *)realloc(row->chars, row->size + 2);
 
     memmove(&row->chars[at + 1], &row->chars[at], row->size - at + 1);
@@ -339,7 +485,6 @@ void editorRowInsertChar(erow *row, int at, int c)
     row->chars[at] = c;
     editorUpdateRow(row);
     E.dirty++;
-    // editorRefreshScreen();
 }
 
 char *editorRowsToString(int *buflen)
@@ -370,23 +515,7 @@ void editorSave(char *fileName)
     int len;
     char *buf = editorRowsToString(&len);
 
-    // FILE* fp = fopen(fileName, "w+");
-    /*
-    int fd = open(E.filename, O_RDWR | O_CREAT, 0644);
-    if (fd != -1) {
-      if (ftruncate(fd, len) != -1) {
-        if (write(fd, buf, len) == len) {
-          close(fd);
-          free(buf);
-          E.dirty = 0;
-
-          return;
-        }
-      }
-    */
-    // fputs(buf, fp);
-    int fd = open(fileName, O_RDWR | O_CREAT);//fcntl.h
-    // ftruncate(fd, len);
+    int fd = open(fileName, O_RDWR | O_CREAT);
 
     write(fd, buf, len);
     E.dirty = 0;
@@ -401,7 +530,6 @@ int editorReadKey()
     char c;
     while ((nread = read(STDIN_FILENO, &c, 1)) != 1)
     {
-        // if (nread == -1 && errno != EAGAIN) die("read");
     }
 
     if (c == '\x1b')
@@ -415,16 +543,35 @@ int editorReadKey()
 
         if (seq[0] == '[')
         {
-            switch (seq[1])
+            if (seq[1] >= '0' && seq[1] <= '9')
             {
-            case 'A':
-                return ARROW_UP;
-            case 'B':
-                return ARROW_DOWN;
-            case 'C':
-                return ARROW_RIGHT;
-            case 'D':
-                return ARROW_LEFT;
+                // 带数字的转义序列，如 \x1b[5~ / \x1b[6~
+                if (read(STDIN_FILENO, &seq[2], 1) != 1)
+                    return '\x1b';
+                if (seq[2] == '~')
+                {
+                    switch (seq[1])
+                    {
+                    case '5':
+                        return PAGE_UP;
+                    case '6':
+                        return PAGE_DOWN;
+                    }
+                }
+            }
+            else
+            {
+                switch (seq[1])
+                {
+                case 'A':
+                    return ARROW_UP;
+                case 'B':
+                    return ARROW_DOWN;
+                case 'C':
+                    return ARROW_RIGHT;
+                case 'D':
+                    return ARROW_LEFT;
+                }
             }
         }
 
@@ -434,17 +581,6 @@ int editorReadKey()
     {
         return c;
     }
-}
-
-int file_exists(const char *filename)
-{
-    FILE *file = fopen(filename, "r");
-    if (file)
-    {
-        fclose(file);
-        return 1;
-    }
-    return 0;
 }
 
 void editorRowDelChar(erow *row, int at)
@@ -471,6 +607,7 @@ void editorFreeRow(erow *row)
 {
     free(row->render);
     free(row->chars);
+    free(row->hl);
 }
 
 void editorDelRow(int at)
@@ -505,23 +642,25 @@ void editorDelChar()
     }
 }
 
-void editorInsertRow(int at, char *s, size_t len) {
-  if (at < 0 || at > E.numrows) return;
+void editorInsertRow(int at, char *s, size_t len)
+{
+    if (at < 0 || at > E.numrows) return;
 
-  E.row = (erow*)realloc(E.row, sizeof(erow) * (E.numrows + 1));
-  memmove(&E.row[at + 1], &E.row[at], sizeof(erow) * (E.numrows - at));
+    E.row = (erow*)realloc(E.row, sizeof(erow) * (E.numrows + 1));
+    memmove(&E.row[at + 1], &E.row[at], sizeof(erow) * (E.numrows - at));
 
-  E.row[at].size = len;
-  E.row[at].chars = (char*)malloc(len + 1);
-  memcpy(E.row[at].chars, s, len);
-  E.row[at].chars[len] = '\0';
+    E.row[at].size = len;
+    E.row[at].chars = (char*)malloc(len + 1);
+    memcpy(E.row[at].chars, s, len);
+    E.row[at].chars[len] = '\0';
 
-  E.row[at].rsize = 0;
-  E.row[at].render = NULL;
-  editorUpdateRow(&E.row[at]);
+    E.row[at].rsize = 0;
+    E.row[at].render = NULL;
+    E.row[at].hl = NULL;
+    editorUpdateRow(&E.row[at]);
 
-  E.numrows++;
-  E.dirty++;
+    E.numrows++;
+    E.dirty++;
 }
 
 void editorInsertChar(int c)
@@ -534,34 +673,34 @@ void editorInsertChar(int c)
     E.cx++;
 }
 
-void editorInsertNewline() {
-  if (E.cx == 0) {
-    editorInsertRow(E.cy, "", 0);
-  } else {
-    erow *row = &E.row[E.cy];
-    editorInsertRow(E.cy + 1, &row->chars[E.cx], row->size - E.cx);
-    row = &E.row[E.cy];
-    row->size = E.cx;
-    row->chars[row->size] = '\0';
-    editorUpdateRow(row);
-  }
-  E.cy++;
-  E.cx = 0;
+void editorInsertNewline()
+{
+    if (E.cx == 0)
+    {
+        editorInsertRow(E.cy, "", 0);
+    }
+    else
+    {
+        erow *row = &E.row[E.cy];
+        editorInsertRow(E.cy + 1, &row->chars[E.cx], row->size - E.cx);
+        row = &E.row[E.cy];
+        row->size = E.cx;
+        row->chars[row->size] = '\0';
+        editorUpdateRow(row);
+    }
+    E.cy++;
+    E.cx = 0;
 }
 
 void editorOpen(char *filename)
 {
-
     free(E.filename);
     E.filename = my_strdup(filename);
 
-    FILE *fp = fopen(filename, "r"); // read&write,if file not exist,will not create
+    editorSelectSyntaxHighlight(filename);
 
-    // if (!fp)
-    // die("fopen");
-    /*
+    FILE *fp = fopen(filename, "r");
 
-    */
     char *line = NULL;
     size_t linecap = 0;
     ssize_t linelen;
@@ -575,39 +714,27 @@ void editorOpen(char *filename)
     free(line);
     fclose(fp);
     E.dirty = 0;
+
+    editorUpdateLinenumWidth();
 }
 
-// This func should be the end of almost all editor's function,before edit()
 char editorProcessKeypress()
 {
     int c = editorReadKey();
 
     switch (c)
     {
-
     case '\n':
-      editorInsertNewline();
-      return 'x';
+        editorInsertNewline();
+        return 'x';
 
     case CTRL_KEY('q'):
         return 'q';
 
     case CTRL_KEY('s'):
-        // editorSave();
         return 's';
 
-    /*
-    Backspace doesn’t have a human-readable backslash-escape representation in C (like \n, \r, and so on), so we make it part of the editorKey enum and assign it its ASCII value of 127.
-    */
     case BACKSPACE:
-    /*
-    The Delete key
-
-    Lastly, let’s detect when the Delete key is pressed. It simply sends the escape sequence <esc>[3~
-    */
-    //case DEL_KEY:
-        //if (c == DEL_KEY)
-            //editorMoveCursor(ARROW_RIGHT);
         editorDelChar();
         return 'x';
 
@@ -617,6 +744,15 @@ char editorProcessKeypress()
     case ARROW_RIGHT:
         editorMoveCursor(c);
         return 'x';
+
+    case PAGE_UP:
+        editorPageUp();
+        return 'x';
+
+    case PAGE_DOWN:
+        editorPageDown();
+        return 'x';
+
     default:
         editorInsertChar(c);
         return 'x';
@@ -647,7 +783,9 @@ void edit1(char* fileName)
         }
     }
 
-    CKernel::Get()->clear(); // if not clear,the history command's result will not appear too
+    CKernel::Get()->clear();
 
     CKernel::Get()->restoreMode();
+
+    CKernel::Get()->setNormal();
 }
