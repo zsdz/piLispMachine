@@ -1,2 +1,2 @@
-keymap=US width=640 height=480 logdev=ttyS1
+keymap=US width=760 height=480 logdev=ttyS1
 
