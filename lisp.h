@@ -21,3 +21,5 @@ struct object *read_exp(FILE *in);
 extern object *ENV;
 
 extern object *NIL;
+
+extern object *HALT;

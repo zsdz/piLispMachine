@@ -75,7 +75,20 @@ CStdlibApp::TShutdownMode CKernel::Run(void)
         // printf("user> ");
         cout << prompt;
         exp = eval(read_exp(stdin), ENV);
+
+        /*
         if (!null(exp))
+        {
+            print_exp("====>", exp);
+            printf("\n");
+        }
+        */
+        if(exp==HALT)
+        {
+            printf("got command halt,you can poweroff after green led goes out\n");
+            break;
+        }
+        else
         {
             print_exp("====>", exp);
             printf("\n");

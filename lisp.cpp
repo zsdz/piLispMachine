@@ -98,6 +98,8 @@ struct object *ENV;
 struct object *NIL;
 static struct object *EMPTY_LIST;
 
+struct object *HALT;
+
 // the circle already defined the macro TRUE and FALSE in types.h,so I change them (microlisp defined) to TRUEE and FALSEE
 static struct object *TRUEE;
 static struct object *FALSEE;
@@ -1005,6 +1007,10 @@ tail:
         }
         exp = cons(make_lambda(vars, cddr(exp)), vals);
         goto tail;
+    }
+    else if (is_tagged(exp, make_symbol("halt")))
+    {
+        return HALT;
     }
     else
     {
