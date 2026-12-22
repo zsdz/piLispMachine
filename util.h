@@ -7,8 +7,8 @@
 #define RESET "\033[0m"
 #define BOLD "\033[1m"
 
-char *my_strdup(const char *str);
+char *my_strdup(const char *str);//posix
 
-ssize_t my_getline(char **lineptr, size_t *n, FILE *stream);
+ssize_t my_getline(char **lineptr, size_t *n, FILE *stream);//gnu
 
 int file_exists(const char *filename);

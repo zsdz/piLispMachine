@@ -50,6 +50,7 @@ CStdlibApp::TShutdownMode CKernel::Run(void)
     printf("piLispMachine\n\n");
 
     load_file(cons(make_symbol("lib.scm"), NIL));
+    //load function use by this:(load "lib.scm")
     
     printf(GREEN "HELP:Use (ls),(cd \"folderName\"),(mkdir \"folderName\"),(unlink \"fileOrFolderName\") to manage FileSystem\n");
     printf(GREEN "(ls) can only display files in current folder.\"folderName\" should write in double quotation marks,which microlisp needed\n\n");
@@ -57,6 +58,8 @@ CStdlibApp::TShutdownMode CKernel::Run(void)
     printf(CYAN "Use (edit \"fileName\") to create&edit or open&edit a file.Ctrl+s to save,Ctrl+q to quit.(There is no prompt now)\n\n");
 
     printf(BOLD "Use (go) to play gnugo1.2.(print exit to exit the program).Use (ttt) to play TicTacToe" RESET "\n\n");
+
+    printf(RED "type halt to halt rpi,then you can poweroff rpi manualy" RESET "\n\n");
 
     printf("Color Test:" RED "Red " GREEN "Green " YELLOW "Yellow " BLUE "Blue " MAGENTA "Magentam " CYAN "Cyan " BOLD "Bold" RESET "\n\n");
 
@@ -76,13 +79,13 @@ CStdlibApp::TShutdownMode CKernel::Run(void)
         cout << prompt;
         exp = eval(read_exp(stdin), ENV);
 
-        /*
         if (!null(exp))
         {
             print_exp("====>", exp);
             printf("\n");
         }
-        */
+
+        /*
         if(exp==HALT)
         {
             printf("got command halt,you can poweroff after green led goes out\n");
@@ -93,6 +96,8 @@ CStdlibApp::TShutdownMode CKernel::Run(void)
             print_exp("====>", exp);
             printf("\n");
         }
+        */
+        
     }
 
     return ShutdownHalt;

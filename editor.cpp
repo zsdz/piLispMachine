@@ -3,17 +3,18 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <string>
+#include <stdlib.h>
 
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define KILO_TAB_STOP 8
 
-/* ---------------- 高亮类型 ---------------- */
+/* ---------------- Highlight types ---------------- */
 #define HL_NORMAL     0
 #define HL_COMMENT    1
-#define HL_KEYWORD1   2   // 特殊形式/关键字（黄）
-#define HL_KEYWORD2   3   // 内置函数（绿）
-#define HL_STRING     4   // 字符串（品红）
-#define HL_NUMBER     5   // 数字（红）
+#define HL_KEYWORD1   2   // special forms / keywords (yellow)
+#define HL_KEYWORD2   3   // built-in functions (green)
+#define HL_STRING     4   // strings (magenta)
+#define HL_NUMBER     5   // numbers (red)
 
 typedef struct erow
 {
@@ -21,7 +22,7 @@ typedef struct erow
     char *chars;
     char *render;
     int rsize;
-    unsigned char *hl;   // 每个字符的高亮类型
+    unsigned char *hl;
 } erow;
 
 struct abuf
@@ -32,17 +33,14 @@ struct abuf
 
 #define ABUF_INIT {NULL, 0}
 
-/* ---------------- Lisp 关键字表 ---------------- */
-/* 末尾带 '|' 的归入 HL_KEYWORD2（绿色），否则 HL_KEYWORD1（黄色） */
+/* ---------------- Lisp keyword table ---------------- */
 char *LISP_HL_keywords[] = {
-    // 特殊形式 / 宏（黄色）
     "defun", "defvar", "defparameter", "defconstant", "defmacro",
     "lambda", "let", "let*", "letrec", "flet", "labels",
     "if", "when", "unless", "cond", "case", "begin", "progn",
     "do", "loop", "set!", "setq", "setf", "quote", "quasiquote",
     "unquote", "unquote-splicing", "define", "define-syntax",
     "syntax-rules", "and", "or", "not", "delay", "cons-stream",
-    // 内置函数（绿色）
     "car|", "cdr|", "cons|", "list|", "append|", "reverse|",
     "nth|", "length|", "map|", "for-each|", "filter|",
     "assoc|", "member|", "memq|", "find|", "position|",
@@ -65,21 +63,27 @@ struct editorSyntax HLDB[] = {
 };
 #define HLDB_ENTRIES (sizeof(HLDB) / sizeof(HLDB[0]))
 
-/* ---------------- 编辑器配置 ---------------- */
+/* ---------------- Editor configuration ---------------- */
 struct editorConfig
 {
     int cx, cy;
     int rx;
     int rowoff;
     int coloff;
-    int screenrows = 25;
-    int screencols = 80;
+    int screenrows;
+    int screencols;
     int numrows;
     erow *row;
     char *filename;
     int dirty;
-    int linenum_width;          // 行号列总宽度（含分隔空格）
+    int linenum_width;
     struct editorSyntax *syntax;
+    int match_highlight_rows;
+
+    int match_row_open;
+    int match_col_open;
+    int match_row_close;
+    int match_col_close;
 };
 
 struct editorConfig E;
@@ -92,7 +96,9 @@ enum editorKey
     ARROW_UP,
     ARROW_DOWN,
     PAGE_UP,
-    PAGE_DOWN
+    PAGE_DOWN,
+    HOME_KEY,
+    END_KEY
 };
 
 void initEditor()
@@ -100,6 +106,11 @@ void initEditor()
     CKernel::Get()->setRaw();
 
     CKernel::Get()->clear();
+
+    // Reset to default size every time, then reserve two lines.
+    E.screencols = 80;
+    
+    E.screenrows = 26 - 2;//can't set to 25 in 760*480 in 19inch screen
 
     E.cx = 0;
     E.cy = 0;
@@ -112,7 +123,11 @@ void initEditor()
     E.dirty = 0;
     E.linenum_width = 0;
     E.syntax = NULL;
-    E.screenrows -= 2;
+    E.match_highlight_rows = 0;
+    E.match_row_open = -1;
+    E.match_col_open = -1;
+    E.match_row_close = -1;
+    E.match_col_close = -1;
 }
 
 void abAppend(struct abuf *ab, const char *s, int len)
@@ -131,7 +146,7 @@ void abFree(struct abuf *ab)
     free(ab->b);
 }
 
-/* ---------------- 行号宽度 ---------------- */
+/* ---------------- Line-number width ---------------- */
 void editorUpdateLinenumWidth()
 {
     int digits = 1;
@@ -144,7 +159,7 @@ void editorUpdateLinenumWidth()
     E.linenum_width = digits + 1;
 }
 
-/* ---------------- 语法高亮 ---------------- */
+/* ---------------- Syntax highlighting ---------------- */
 int is_lisp_separator(int c)
 {
     return c == '\0' || isspace(c) || strchr("()[]{}'`;,", c) != NULL;
@@ -166,13 +181,11 @@ void editorUpdateSyntax(erow *row)
     while (i < row->rsize) {
         char c = row->render[i];
 
-        // 单行注释
         if (scs_len && !strncmp(&row->render[i], scs, scs_len)) {
             memset(&row->hl[i], HL_COMMENT, row->rsize - i);
             break;
         }
 
-        // 字符串
         if (c == '"') {
             row->hl[i++] = HL_STRING;
             while (i < row->rsize) {
@@ -188,7 +201,6 @@ void editorUpdateSyntax(erow *row)
             continue;
         }
 
-        // 数字
         if (isdigit(c)) {
             row->hl[i++] = HL_NUMBER;
             while (i < row->rsize && (isdigit(row->render[i]) || row->render[i] == '.'))
@@ -196,13 +208,11 @@ void editorUpdateSyntax(erow *row)
             continue;
         }
 
-        // 分隔符跳过
         if (is_lisp_separator(c)) {
             i++;
             continue;
         }
 
-        // 关键字匹配
         int matched = 0;
         for (int j = 0; keywords[j]; j++) {
             int klen = strlen(keywords[j]);
@@ -226,12 +236,12 @@ void editorUpdateSyntax(erow *row)
 int editorSyntaxToColor(int hl)
 {
     switch (hl) {
-    case HL_COMMENT:  return 36;  // 青色
-    case HL_KEYWORD1: return 33;  // 黄色（特殊形式）
-    case HL_KEYWORD2: return 32;  // 绿色（内置函数）
-    case HL_STRING:   return 35;  // 品红
-    case HL_NUMBER:   return 31;  // 红色
-    default:          return 37;  // 白色
+    case HL_COMMENT:  return 36;
+    case HL_KEYWORD1: return 33;
+    case HL_KEYWORD2: return 32;
+    case HL_STRING:   return 35;
+    case HL_NUMBER:   return 31;
+    default:          return 37;
     }
 }
 
@@ -247,7 +257,67 @@ void editorSelectSyntaxHighlight(char *filename)
     }
 }
 
-/* ---------------- 行更新 ---------------- */
+/* ---------------- Bracket matching (cross-row) ---------------- */
+int editorRowCxToRx(erow *row, int cx)
+{
+    int rx = 0;
+    int j;
+    for (j = 0; j < cx; j++)
+    {
+        if (row->chars[j] == '\t')
+            rx += (KILO_TAB_STOP - 1) - (rx % KILO_TAB_STOP);
+        rx++;
+    }
+    return rx;
+}
+
+void editorMatchBrackets(int rowidx)
+{
+    E.match_row_open = -1;
+    E.match_col_open = -1;
+    E.match_row_close = -1;
+    E.match_col_close = -1;
+
+    if (rowidx < 0 || rowidx >= E.numrows) return;
+
+    erow *row = &E.row[rowidx];
+    int rx = editorRowCxToRx(row, E.cx);
+
+    int close_pos = -1;
+    if (rx > 0 && row->render[rx - 1] == ')')
+        close_pos = rx - 1;
+    else if (rx < row->rsize && row->render[rx] == ')')
+        close_pos = rx;
+
+    if (close_pos < 0) return;
+
+    E.match_row_close = rowidx;
+    E.match_col_close = close_pos;
+
+    int depth = 0;
+    for (int r = rowidx; r >= 0; r--)
+    {
+        erow *cur = &E.row[r];
+        int start = (r == rowidx) ? close_pos : cur->rsize - 1;
+        for (int i = start; i >= 0; i--)
+        {
+            char ch = cur->render[i];
+            if (ch == ')') depth++;
+            else if (ch == '(')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    E.match_row_open = r;
+                    E.match_col_open = i;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/* ---------------- Row update ---------------- */
 void editorUpdateRow(erow *row)
 {
     int tabs = 0;
@@ -279,7 +349,7 @@ void editorUpdateRow(erow *row)
     editorUpdateSyntax(row);
 }
 
-/* ---------------- 绘制 ---------------- */
+/* ---------------- Drawing ---------------- */
 void editorDrawRows(struct abuf *ab)
 {
     int y;
@@ -289,7 +359,6 @@ void editorDrawRows(struct abuf *ab)
 
         if (filerow < E.numrows)
         {
-            // 行号（右对齐 + 空格）
             char numbuf[32];
             int n = snprintf(numbuf, sizeof(numbuf), "%d", filerow + 1);
             int pad = E.linenum_width - 1 - n;
@@ -299,7 +368,6 @@ void editorDrawRows(struct abuf *ab)
             abAppend(ab, numbuf, n);
             abAppend(ab, " ", 1);
 
-            // 文本（按高亮分段着色）
             int len = E.row[filerow].rsize - E.coloff;
             if (len < 0)
                 len = 0;
@@ -310,8 +378,18 @@ void editorDrawRows(struct abuf *ab)
 
             erow *row = &E.row[filerow];
             int current_color = -1;
+            int current_reverse = 0;
             for (int i = 0; i < len; i++) {
                 int idx = E.coloff + i;
+
+                int is_match = 0;
+                if (E.match_highlight_rows > 0) {
+                    if (filerow == E.match_row_open && idx == E.match_col_open)
+                        is_match = 1;
+                    else if (filerow == E.match_row_close && idx == E.match_col_close)
+                        is_match = 1;
+                }
+
                 int color = editorSyntaxToColor(row->hl[idx]);
                 if (color != current_color) {
                     char cbuf[16];
@@ -319,16 +397,26 @@ void editorDrawRows(struct abuf *ab)
                     abAppend(ab, cbuf, clen);
                     current_color = color;
                 }
+
+                if (is_match != current_reverse) {
+                    if (is_match)
+                        abAppend(ab, "\x1b[7m", 4);
+                    else
+                        abAppend(ab, "\x1b[27m", 5);
+                    current_reverse = is_match;
+                }
+
                 abAppend(ab, &row->render[idx], 1);
             }
-            abAppend(ab, "\x1b[39m", 5);  // 恢复默认前景色
+            if (current_reverse)
+                abAppend(ab, "\x1b[27m", 5);
+            abAppend(ab, "\x1b[39m", 5);
 
             abAppend(ab, "\x1b[K", 3);
             abAppend(ab, "\r\n", 2);
         }
         else
         {
-            // 空行：行号列占位 + ~
             for (int i = 0; i < E.linenum_width; i++)
                 abAppend(ab, " ", 1);
             abAppend(ab, "~", 1);
@@ -336,19 +424,6 @@ void editorDrawRows(struct abuf *ab)
             abAppend(ab, "\r\n", 2);
         }
     }
-}
-
-int editorRowCxToRx(erow *row, int cx)
-{
-    int rx = 0;
-    int j;
-    for (j = 0; j < cx; j++)
-    {
-        if (row->chars[j] == '\t')
-            rx += (KILO_TAB_STOP - 1) - (rx % KILO_TAB_STOP);
-        rx++;
-    }
-    return rx;
 }
 
 void editorScroll()
@@ -388,8 +463,8 @@ void editorRefreshScreen()
 
     struct abuf ab = ABUF_INIT;
 
-    abAppend(&ab, "\x1b[?25l", 6); // Cursor invisible
-    abAppend(&ab, "\x1b[H", 3);    // Cursor home
+    abAppend(&ab, "\x1b[?25l", 6);
+    abAppend(&ab, "\x1b[H", 3);
 
     editorDrawRows(&ab);
 
@@ -400,13 +475,16 @@ void editorRefreshScreen()
 
     abAppend(&ab, buf, strlen(buf));
 
-    abAppend(&ab, "\x1b[?25h", 6); // Normal cursor visible
+    abAppend(&ab, "\x1b[?25h", 6);
 
     write(STDOUT_FILENO, ab.b, ab.len);
     abFree(&ab);
+
+    if (E.match_highlight_rows > 0)
+        E.match_highlight_rows--;
 }
 
-/* ---------------- 光标移动 ---------------- */
+/* ---------------- Cursor movement ---------------- */
 void editorMoveCursor(int key)
 {
     erow *row = (E.cy >= E.numrows) ? NULL : &E.row[E.cy];
@@ -457,7 +535,21 @@ void editorMoveCursor(int key)
     }
 }
 
-/* ---------------- 翻页 ---------------- */
+/* ---------------- Home / End ---------------- */
+void editorHome()
+{
+    E.cx = 0;
+}
+
+void editorEnd()
+{
+    if (E.cy < E.numrows)
+        E.cx = E.row[E.cy].size;
+    else
+        E.cx = 0;
+}
+
+/* ---------------- Page up / down ---------------- */
 void editorPageUp()
 {
     E.cy -= E.screenrows;
@@ -472,7 +564,7 @@ void editorPageDown()
         E.cy = E.numrows > 0 ? E.numrows - 1 : 0;
 }
 
-/* ---------------- 编辑操作 ---------------- */
+/* ---------------- Editing operations ---------------- */
 void editorRowInsertChar(erow *row, int at, int c)
 {
     if (at < 0 || at > row->size)
@@ -545,19 +637,40 @@ int editorReadKey()
         {
             if (seq[1] >= '0' && seq[1] <= '9')
             {
-                // 带数字的转义序列，如 \x1b[5~ / \x1b[6~
-                if (read(STDIN_FILENO, &seq[2], 1) != 1)
-                    return '\x1b';
-                if (seq[2] == '~')
+                // Read more digits until '~'
+                char numbuf[8];
+                int ni = 0;
+                numbuf[ni++] = seq[1];
+                char ch;
+                while (ni < (int)sizeof(numbuf) - 1)
                 {
-                    switch (seq[1])
+                    if (read(STDIN_FILENO, &ch, 1) != 1)
+                        return '\x1b';
+                    if (ch == '~')
                     {
-                    case '5':
-                        return PAGE_UP;
-                    case '6':
-                        return PAGE_DOWN;
+                        numbuf[ni] = '\0';
+                        int code = atoi(numbuf);
+                        if (code == 1 || code == 7) return HOME_KEY;
+                        if (code == 4 || code == 8) return END_KEY;
+                        if (code == 5) return PAGE_UP;
+                        if (code == 6) return PAGE_DOWN;
+                        return '\x1b';
                     }
+                    if (ch >= '0' && ch <= '9')
+                        numbuf[ni++] = ch;
+                    else if (ch == ';')
+                    {
+                        // modifier variant like \x1b[1;2H : swallow until terminator
+                        while (read(STDIN_FILENO, &ch, 1) == 1)
+                        {
+                            if (ch == '~' || ch == 'H' || ch == 'F') break;
+                        }
+                        return '\x1b';
+                    }
+                    else
+                        return '\x1b';
                 }
+                return '\x1b';
             }
             else
             {
@@ -571,6 +684,10 @@ int editorReadKey()
                     return ARROW_RIGHT;
                 case 'D':
                     return ARROW_LEFT;
+                case 'H':
+                    return HOME_KEY;
+                case 'F':
+                    return END_KEY;
                 }
             }
         }
@@ -745,6 +862,14 @@ char editorProcessKeypress()
         editorMoveCursor(c);
         return 'x';
 
+    case HOME_KEY:
+        editorHome();
+        return 'x';
+
+    case END_KEY:
+        editorEnd();
+        return 'x';
+
     case PAGE_UP:
         editorPageUp();
         return 'x';
@@ -755,6 +880,11 @@ char editorProcessKeypress()
 
     default:
         editorInsertChar(c);
+        if (c == ')')
+        {
+            editorMatchBrackets(E.cy);
+            E.match_highlight_rows = 30;
+        }
         return 'x';
     }
 }
@@ -762,6 +892,8 @@ char editorProcessKeypress()
 void edit1(char* fileName)
 {
     initEditor();
+
+    editorSelectSyntaxHighlight(fileName);
 
     if (file_exists(fileName))
     {
@@ -784,8 +916,6 @@ void edit1(char* fileName)
     }
 
     CKernel::Get()->clear();
-
     CKernel::Get()->restoreMode();
-
     CKernel::Get()->setNormal();
 }

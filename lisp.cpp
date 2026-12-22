@@ -560,6 +560,12 @@ struct object *prim_print(struct object *args)
     return NIL;
 }
 
+struct object *prim_print2(struct object *args)
+{
+    print_exp(NULL, car(args));
+    return NIL;
+}
+
 struct object *prim_exit(struct object *args)
 {
     assert(null(args));
@@ -821,7 +827,7 @@ void print_exp(char *str, struct object *e)
     switch (e->type)
     {
     case STRING:
-        printf("\"%s\"", e->string);
+        printf("%s", e->string);
         break;
     case SYMBOL:
         printf("%s", e->string);
@@ -1284,6 +1290,7 @@ void init_env()
     add_prim("type", prim_type);
     add_prim("load", load_file);
     add_prim("print", prim_print);
+    add_prim("print2", prim_print2);
     add_prim("get-global-environment", prim_get_env);
     add_prim("set-global-environment", prim_set_env);
     // add_prim("exit", prim_exit);
